@@ -9,7 +9,12 @@
 #     of inactivity. Keep this volume across restarts.
 #
 # Usage:
-#   docker compose up -d --build --wait
+#   make up
+#   # Same as these two commands. Start the cache first, then watchman with
+#   # --no-deps. A single `docker compose up -d --build --wait` can recreate the
+#   # cache container and fail its healthcheck before nginx listens.
+#   docker compose up -d --build --wait --wait-timeout 60 cache
+#   docker compose up -d --no-deps watchman
 #   # watchman will download lists via http://cache:8080/...
 #   curl http://localhost:8084/ping
 #   docker compose stop          # stop containers, keep the cache volume
@@ -35,6 +40,9 @@ services:
     volumes:
       # Bind mount for config: edit locally, `docker compose restart cache` to apply
       - ./docker/nginx-cache/nginx.conf:/etc/nginx/nginx.conf:ro
+      # Optional: mount your own DNS resolver list (see the README section
+      # "Offline and restricted networks"). The image has a default copy.
+      # - ./docker/nginx-cache/resolver.conf:/etc/nginx/resolver.conf:ro
       # Named volume for cache storage (CSVs, headers, etc). Fresh for 48h, kept 7d.
       - cache-storage:/var/cache/nginx
     healthcheck:
