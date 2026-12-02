@@ -31,7 +31,7 @@ logs-cache: ## Tail only nginx cache logs (shows cache hits/misses)
 logs-watchman: ## Tail only watchman logs (shows download progress)
 	docker compose logs -f watchman
 
-test: ## Run the Go integration test (brings stack up, verifies watchman starts via cache)
+test: ## Run the Go integration test (needs Docker; WATCHMAN_CACHE_SKIP_DOCKER=1 skips it)
 	# 15m covers a cold watchman image pull plus one restart if consolidated.csv
 	# is truncated on the first fetch.
 	go test -v -run TestWatchmanStartsThroughCache -count=1 -timeout 15m .
@@ -44,7 +44,7 @@ clean: teardown ## Remove generated files and docker resources
 
 # Quick manual verification targets
 ping: ## Hit watchman /ping (stack must be up)
-	curl -sS http://localhost:8084/ping || echo "watchman not responding on :8084"
+	curl -sS -w '\n' http://localhost:8084/ping || echo "watchman not responding on :8084"
 
 cache-health: ## Hit nginx cache /health
 	curl -sS http://localhost:3000/health || echo "cache not responding on :3000"

@@ -30,13 +30,15 @@ func TestWatchmanStartsThroughCache(t *testing.T) {
 		t.Skip("skipping integration test in short mode")
 	}
 
-	// Ensure docker and docker compose are available. CI must fail closed:
-	// a green run that skipped the only test is not a pass.
+	// Ensure docker and docker compose are available. Fail closed: a green
+	// run that skipped the only test is not a pass. Set
+	// WATCHMAN_CACHE_SKIP_DOCKER=1 to skip it on purpose (for example, on a
+	// machine without Docker).
 	if _, err := exec.LookPath("docker"); err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatalf("docker not found in PATH: %v", err)
+		if os.Getenv("WATCHMAN_CACHE_SKIP_DOCKER") != "" {
+			t.Skip("docker not found in PATH; skipping integration test because WATCHMAN_CACHE_SKIP_DOCKER is set")
 		}
-		t.Skip("docker not found in PATH; skipping integration test")
+		t.Fatalf("docker not found in PATH: %v (set WATCHMAN_CACHE_SKIP_DOCKER=1 to skip this test)", err)
 	}
 
 	// Best-effort cleanup from previous runs
