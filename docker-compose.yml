@@ -81,9 +81,13 @@ services:
       - FINCEN_311_DOWNLOAD_URL=http://cache:8080/fincen_311.html
       - US_TEL_URL=http://cache:8080/us_tel.json
 
-      # EU FSF origin returns HTTP 500 for csvFullSanctionsList_1_1. Watchman
-      # treats an empty EU download as fatal, so ignore it until the origin recovers.
-      - IGNORED_DOWNLOAD_ERRORS=eu_csl
+      # Optional: do not set this by default. IGNORED_DOWNLOAD_ERRORS=eu_csl lets
+      # Watchman start when the EU download fails, but it then runs WITHOUT EU CSL
+      # data and screens nothing against the EU list. Use it only while the EU
+      # origin is down, and remove it after the origin recovers. The EU origin
+      # returned HTTP 500 for csvFullSanctionsList_1_1 on 2026-11-23 (#37) and
+      # returned 200 again by 2026-12-02.
+      # - IGNORED_DOWNLOAD_ERRORS=eu_csl
 
       # ---------------------------------------------------------------------
       # Optional lists (UK, UN). These use different env var names and formats.
