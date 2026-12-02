@@ -33,5 +33,18 @@
     }
   ],
   "platformAutomerge": true,
-  "groupName": "all"
+  "groupName": "all",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update the moov/watchman and moov/watchman-cache image tags and digests in the README",
+      "managerFilePatterns": [
+        "/^README\\.md$/"
+      ],
+      "matchStrings": [
+        "(?<depName>moov/watchman(?:-cache)?):(?<currentValue>v\\d+\\.\\d+\\.\\d+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ]
 }
