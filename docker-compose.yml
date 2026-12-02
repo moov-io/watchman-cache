@@ -25,8 +25,7 @@ services:
     build:
       context: docker/nginx-cache
       dockerfile: Dockerfile
-    # Tagged releases are also published as moov/watchman-cache,
-    # ghcr.io/moov-io/watchman-cache, and quay.io/moov/watchman-cache.
+    # Tagged releases are published as moov/watchman-cache on Docker Hub.
     # `make up` builds this local tag. Drop `build:` to run a published tag.
     image: watchman-cache:local
     container_name: watchman-cache
