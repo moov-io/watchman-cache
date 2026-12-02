@@ -22,6 +22,15 @@ This project fronts watchman with a tightly scoped nginx cache that:
 - **Named volume persistence** — needed for durable caching
 - Pure-stdlib Go integration test that validates the full cold-start flow
 
+## Prerequisites
+
+- Docker Engine with Docker Compose v2.17 or later (`docker compose up` needs `--wait` and `--wait-timeout`)
+- `make` and `curl`
+- Go 1.26.3 or later, only to run `make test` and `make test-short`
+- Outbound HTTPS from the cache container to the list origins (see [Offline and restricted networks](#offline-and-restricted-networks))
+- Free ports `3000` (cache), `8084` and `9094` (watchman) on the host
+- About 55 MB of disk for the default lists and about 105 MB with the UK and UN lists. The cache zone is limited to 1 GB. Sizes are in [Supported Lists](#supported-lists).
+
 ## Quick Start
 
 ```bash
@@ -44,22 +53,58 @@ make teardown
 
 The cache listens on **localhost:3000** (easy to match common `http://localhost:3000/%s` examples). Watchman is on the usual 8084/9094 ports.
 
-## Prebuilt image
-
-Tagged releases publish a multi-arch image (`linux/amd64`, `linux/arm64`) that already contains this nginx config:
-
-- `moov/watchman-cache` (Docker Hub)
-- `ghcr.io/moov-io/watchman-cache`
-- `quay.io/moov/watchman-cache`
+`make up` starts the cache first and waits for its healthcheck. Then it starts watchman with `--no-deps`. If you do not use `make`, run the same two commands:
 
 ```bash
-docker pull moov/watchman-cache:v1.0.2
-docker run --rm -p 3000:8080 -v watchman-cache-storage:/var/cache/nginx moov/watchman-cache:v1.0.2
+docker compose up -d --build --wait --wait-timeout 60 cache
+docker compose up -d --no-deps watchman
 ```
 
-Current multi-arch digest: `sha256:69a34585d364972f74e3bb2db5617055ee95d70afa469dbd00c67a8d65517556`.
+Do not start both services with one `docker compose up -d --build --wait`. Compose can recreate the cache container and fail its healthcheck before nginx listens.
 
-`make up` still builds `watchman-cache:local` from this repo. To run a published tag from Compose, set `image:` to that tag and remove the `build:` block. Mount a volume at `/var/cache/nginx` and keep it across deploys. Docker Hub and Quay pushes run when those registry credentials are configured for this repository. GHCR is published on every `v*.*.*` tag.
+## Prebuilt image
+
+Tagged releases publish a multi-arch image (`linux/amd64`, `linux/arm64`) that already contains this nginx config, as `moov/watchman-cache` on Docker Hub:
+
+```bash
+docker pull moov/watchman-cache:v1.0.3
+docker run --rm -p 3000:8080 -v watchman-cache-storage:/var/cache/nginx moov/watchman-cache:v1.0.3
+```
+
+To pin the image by digest, use `moov/watchman-cache:v1.0.3@sha256:ce2d4e096974ebbd925821d34fdcba23ae6d123c9790326a61adf4d35c74186d`. This is the multi-arch digest of `v1.0.3`.
+
+`make up` still builds `watchman-cache:local` from this repo. To run a published tag from Compose, set `image:` to that tag and remove the `build:` block. Mount a volume at `/var/cache/nginx` and keep it across deploys. The release workflow also pushes images to GHCR and Quay. Those two registries are not public yet, so pull from Docker Hub.
+
+Renovate updates the tags and the digest in this README when a new release is on Docker Hub. See [Image tags](#image-tags) for what changed in each release.
+
+### Upgrading from v1.0.2 (FinCEN 311 page)
+
+`v1.0.2` and older images can cache a 511-byte HTML meta-refresh stub for `/fincen_311.html`. FinCEN moved the Special Measures page, and the old path now returns this stub instead of the table of actions. The cache keeps the stub for 48 hours. Watchman then fails to start and logs:
+
+```text
+problem during initial download: ... loading FinCEN 311 records: parsing FinCEN 311: extracting special measures: no table rows found: page is a meta-refresh to https://www.fincen.gov/resources/statutes-and-regulations/special-measures/
+```
+
+`v1.0.3` fetches the new page, but a cache volume that already holds the stub keeps serving it until it is 48 hours old. Updating the image does not clear it. To upgrade:
+
+1. Pull `v1.0.3` or later and recreate the cache container.
+2. Check the cached file. The stub is 511 bytes. The real page is about 35 KB:
+
+   ```bash
+   curl -s http://localhost:3000/fincen_311.html | wc -c
+   ```
+
+3. If the size is 511, delete the cached stub and keep the rest of the cache:
+
+   ```bash
+   docker compose exec cache sh -c 'grep -rl "fincen_311.html" /var/cache/nginx/cache | xargs rm -f'
+   ```
+
+   Or delete the whole cache volume with `make teardown`. The next start is a cold start for every list.
+
+4. Restart watchman: `docker compose restart watchman`.
+
+Run the `curl` command again. The next request fetches the new page.
 
 ## Wiring Watchman to the Cache
 
@@ -68,7 +113,7 @@ Point watchman at the cache using its normal environment variables:
 ```yaml
 services:
   watchman:
-    image: moov/watchman:v0.68.0
+    image: moov/watchman:v1.4.0
     environment:
       - INCLUDED_LISTS=us_ofac,us_non_sdn,us_csl,us_tel,us_fincen_311,eu_csl
 
@@ -88,18 +133,26 @@ services:
       - DOWNLOAD_TIMEOUT=180s
 ```
 
+This is the same configuration as `docker-compose.yml`. Watchman's [environment variable reference](https://moov-io.github.io/watchman/config/) describes each variable. The [Caching Data Files](https://moov-io.github.io/watchman/cache-data-files/) page of the Watchman docs has more on `*_DOWNLOAD_TEMPLATE`, `*_DOWNLOAD_URL` and `INITIAL_DATA_DIRECTORY`.
+
+### EU CSL origin outage (optional)
+
+Watchman treats a failed download of a requested list as an error and does not start. When the EU origin is down on a cold cache, you can add `IGNORED_DOWNLOAD_ERRORS=eu_csl` to the Watchman environment. Watchman then starts **without EU CSL data**, so it does not screen against the EU list and it reports no EU matches. The compose file does not set it by default. Use it only while the EU origin is down, and remove it after the origin recovers. The EU origin returned HTTP 500 on 2026-11-23 and returned HTTP 200 again by 2026-12-02. If the cache already has a copy of `eu_csl.csv`, it serves that copy as stale and you do not need the setting.
+
 ### Supported Lists
 
 | List            | Watchman Env Var(s)                     | nginx path on cache          | Notes                              |
 |-----------------|-----------------------------------------|------------------------------|------------------------------------|
-| US OFAC         | `OFAC_DOWNLOAD_TEMPLATE`                | `/sdn.csv`, `/add.csv`, ...  | 302 → S3 (followed internally)     |
-| US Non-SDN      | `US_NON_SDN_DOWNLOAD_TEMPLATE`          | `/CONS_PRIM.CSV`, ...        | 302 → S3 (followed internally)     |
-| US CSL          | `US_CSL_DOWNLOAD_TEMPLATE` / `_URL`     | `/consolidated.csv`          | ~2 MB, Azure, frequently flaky     |
-| US TEL          | `US_TEL_URL`                            | `/us_tel.json`               | OpenSanctions JSON (~70 KB)        |
-| EU CSL          | `EU_CSL_DOWNLOAD_URL`                   | `/eu_csl.csv`                | >2 MB, 48 h cache                  |
-| UK Sanctions    | `UK_SANCTIONS_LIST_URL`                 | `/UK_Sanctions_List.csv`     | Optional                           |
-| UN CSL          | `UN_CONSOLIDATED_LIST_URL`              | `/un_consolidated.xml`       | XML — use the correct env var!     |
-| FinCEN 311      | `FINCEN_311_DOWNLOAD_URL`               | `/fincen_311.html`           | Small HTML page                    |
+| US OFAC         | `OFAC_DOWNLOAD_TEMPLATE`                | `/sdn.csv`, `/add.csv`, ...  | 4 files, ~8.7 MB. 302 → S3 (followed internally) |
+| US Non-SDN      | `US_NON_SDN_DOWNLOAD_TEMPLATE`          | `/CONS_PRIM.CSV`, ...        | 4 files, ~0.4 MB. 302 → S3 (followed internally) |
+| US CSL          | `US_CSL_DOWNLOAD_TEMPLATE` / `_URL`     | `/consolidated.csv`          | ~17 MB, Azure, frequently flaky    |
+| US TEL          | `US_TEL_URL`                            | `/us_tel.json`               | ~68 KB, OpenSanctions JSON. 302 (followed internally) |
+| EU CSL          | `EU_CSL_DOWNLOAD_URL`                   | `/eu_csl.csv`                | ~25 MB                             |
+| UK Sanctions    | `UK_SANCTIONS_LIST_URL`                 | `/UK_Sanctions_List.csv`     | Optional, ~51 MB                   |
+| UN CSL          | `UN_CONSOLIDATED_LIST_URL`              | `/un_consolidated.xml`       | Optional, ~2.2 MB. XML — use the correct env var! 302 (followed internally) |
+| FinCEN 311      | `FINCEN_311_DOWNLOAD_URL`               | `/fincen_311.html`           | ~35 KB HTML page                   |
+
+Every file is cached for 48 hours. Sizes are from the origins on 2026-12-02 and change as the lists change. The default `INCLUDED_LISTS` need about 52 MB. The UK and UN lists add about 53 MB.
 
 **Important**: US OFAC / Non-SDN / CSL are CSV only. Feeding the UN XML URL into any `US_CSL_*` variable will produce exactly the parse error the cache was built to avoid. US TEL is JSON (`us_tel.json`) via OpenSanctions and uses `US_TEL_URL` (requires watchman v0.64.0+).
 
@@ -120,16 +173,16 @@ US_TEL_URL=http://cache:8080/datasets/latest/us_state_terrorist_exclusion/target
 
 FinCEN moved Special Measures to `/resources/statutes-and-regulations/special-measures/` in November 2026. The previous `/311-and-9714-special-measures` path is an HTTP 200 meta-refresh stub, which nginx does not follow. The cache fetches the new page and rewrites both origin-shaped paths onto `/fincen_311.html`.
 
-Inside this compose file the cache answers as `cache` or `watchman-cache` on port 8080. From the host it is `localhost:3000`. The flat `http://cache:8080/%s` form is what `docker-compose.yml` sets. Unknown names still return 404.
+Inside this compose file the cache answers as `cache` or `watchman-cache` on port 8080. From the host it is `localhost:3000`. The flat `http://cache:8080/%s` form is what `docker-compose.yml` sets. The host name in the request does not change the cache key, so `cache`, `watchman-cache` and `localhost` share the same entries. Unknown names still return 404.
 
 ## How the Cache Actually Works
 
 1. Watchman starts and begins parallel downloads using the URLs you gave it.
-2. nginx receives the request. For the 8 OFAC/Non-SDN files it returns a 302 from the origin — nginx intercepts it (`error_page 301 302 ... = @follow_redirect`) and performs the second fetch itself.
+2. nginx receives the request. For the 8 OFAC/Non-SDN files, `us_tel.json` and `un_consolidated.xml`, the origin returns a 302. nginx intercepts it (`error_page 301 302 ... = @follow_redirect`) and performs the second fetch itself.
 3. The final body is stored under the original stable filename (`/sdn_comments.csv`, `/CONS_ALT.CSV`, etc.) with a 48 h TTL.
 4. On every subsequent request (including watchman restarts) you get a `cache:HIT` as long as the named volume still exists.
 
-The `@follow_redirect` location and the 8 calling locations contain the large-buffer + long-timeout + retry hardening that makes cold-start success much more likely.
+The `@follow_redirect` location and the calling locations contain the large-buffer + long-timeout + retry hardening that makes cold-start success much more likely.
 
 ## Persistence Strategy (The Real Secret)
 
@@ -152,7 +205,7 @@ This is the mechanism that protects watchman when government sources are complet
 
 ### How it works
 
-- Cached responses have a **freshness lifetime** of **48 hours** on every allow-listed file. Each list location sets `proxy_cache_valid 200 48h` (OFAC, Non-SDN, US CSL, US TEL, EU CSL, UK, UN, and FinCEN 311). The global default of 24 hours is not used for those paths.
+- Cached responses have a **freshness lifetime** of **48 hours** on every allow-listed file. Each list location and `@follow_redirect` set `proxy_cache_valid 200 48h` (OFAC, Non-SDN, US CSL, US TEL, EU CSL, UK, UN, and FinCEN 311). The global default of 24 hours is not used for those paths.
 - After 48 hours, the cached copy is marked **stale**.
 - When the origin is down or returns errors, the directive `proxy_cache_use_stale error timeout ... http_5xx updating` tells nginx to **serve the stale copy** to the client (watchman) instead of failing the request.
 - `proxy_cache_background_update on` lets nginx attempt to refresh the content in the background while still serving the old good version to watchman.
@@ -172,6 +225,65 @@ If the US CSL (`/consolidated.csv`) went down for 3 days:
 
 48-hour freshness on every allow-listed file, stale serving, and 7-day disk retention are why this cache exists.
 
+## Offline and restricted networks
+
+The cache is a cache, not an offline mirror. It must reach each list origin at least once to fill the volume. A request for a file that is not in the cache fails when the origin is not reachable. After the volume has a copy, nginx serves it as stale when the origin cannot be reached, including when DNS fails. An entry that nobody requests for 7 days (`inactive=7d`) is removed.
+
+### Network access
+
+The cache connects to the origins over HTTPS (port 443). It does not use `HTTP_PROXY` or `HTTPS_PROXY`. Allow outbound traffic from the cache container to these hosts:
+
+| Host | Used for |
+|------|----------|
+| `sanctionslistservice.ofac.treas.gov` | US OFAC and Non-SDN (302 to the S3 host below) |
+| `wc2h-sls-prod-public-published.s3.us-gov-west-1.amazonaws.com` | US OFAC and Non-SDN files after the 302 |
+| `data.trade.gov` | US CSL |
+| `data.opensanctions.org` | US TEL |
+| `webgate.ec.europa.eu` | EU CSL |
+| `sanctionslist.fcdo.gov.uk` | UK Sanctions (optional) |
+| `scsanctions.un.org` and `unsolprodfiles.blob.core.windows.net` | UN CSL (optional, 302 to the second host) |
+| `www.fincen.gov` | FinCEN 311 |
+
+The redirect targets can change. Check the `Location` header the origin returns if a firewall blocks a fetch.
+
+### DNS resolver
+
+nginx finds the origins at request time with the servers in `docker/nginx-cache/resolver.conf`. The default list is the public servers `8.8.8.8`, `8.8.4.4` and `1.1.1.1`. These servers fail on a network that only allows internal DNS. The cache then cannot fetch a file that is not cached.
+
+To use your own DNS server, change `resolver.conf` and keep `ipv6=off`:
+
+```nginx
+resolver 10.0.0.2 valid=30s ipv6=off;
+```
+
+Mount the file over the one in the image. In `docker-compose.yml`, uncomment the `resolver.conf` line under the `cache` volumes. With `docker run`, add `-v ./resolver.conf:/etc/nginx/resolver.conf:ro`. Then run `docker compose restart cache`.
+
+### Seed the cache from another machine
+
+1. On a machine with internet access, run `make up` and wait for `make ping` to print `PONG`. This fills the cache for the lists in `INCLUDED_LISTS`.
+2. Back up the cache volume. `docker volume ls` shows its name. It is `<project>_cache-storage`, for example `watchman-cache_cache-storage`:
+
+   ```bash
+   docker run --rm -v watchman-cache_cache-storage:/data -v "$PWD":/backup alpine \
+     tar czf /backup/cache-storage.tgz -C /data .
+   ```
+
+3. Copy `cache-storage.tgz` to the restricted network and restore it into an empty volume:
+
+   ```bash
+   docker volume create watchman-cache_cache-storage
+   docker run --rm -v watchman-cache_cache-storage:/data -v "$PWD":/backup alpine \
+     tar xzf /backup/cache-storage.tgz -C /data
+   ```
+
+4. Start the stack with `make up`. The cache serves the restored files while they are fresh (48 hours), and as stale copies after that when it cannot reach the origins.
+
+Use the same backup steps to keep a copy of a good cache before an upgrade. Stop writes first with `docker compose stop cache` if you need a consistent copy. The restore must keep file ownership, so run it as root as shown. The image sets the owner of `cache/` and `temp/` again on start.
+
+### Watchman `INITIAL_DATA_DIRECTORY`
+
+Watchman can read the list files from a local folder at startup instead of downloading them. Set `INITIAL_DATA_DIRECTORY` to the folder and use the same flat file names as the cache (`sdn.csv`, `consolidated.csv`, `eu_csl.csv` and the others in [Supported Lists](#supported-lists)). Watchman replaces these files with downloaded copies on its next refresh, so keep `*_DOWNLOAD_TEMPLATE` and `*_DOWNLOAD_URL` pointed at the cache. The cache serves the refresh. Watchman's [Caching Data Files](https://moov-io.github.io/watchman/cache-data-files/) page has the list of file names.
+
 ## Customization
 
 ### Cache TTLs
@@ -179,12 +291,13 @@ If the US CSL (`/consolidated.csv`) went down for 3 days:
 Edit `docker/nginx-cache/nginx.conf`:
 
 ```nginx
-# Global default. Every list location overrides this to 48h.
+# Global default. Every list location and @follow_redirect override this to 48h.
 proxy_cache_valid 200 24h;
 
 location = /consolidated.csv { ... proxy_cache_valid 200 48h; ... }
 location = /us_tel.json { ... proxy_cache_valid 200 48h; ... }
 location = /fincen_311.html { ... proxy_cache_valid 200 48h; ... }
+location @follow_redirect { ... proxy_cache_valid 200 48h; ... }
 ```
 
 The cache zone itself uses `inactive=7d`.
@@ -201,7 +314,7 @@ Unknown paths return 404 — the cache is deliberately not an open proxy.
 
 ### Other Common Changes
 
-- Change the resolver for air-gapped environments
+- Change the DNS resolver (see [Offline and restricted networks](#offline-and-restricted-networks))
 - Adjust buffer sizes or timeouts for your network
 - Add `proxy_ssl_verify on` + CA bundle if you need stricter TLS
 
@@ -216,9 +329,11 @@ docker compose restart cache
 A pure-Go integration test (no external dependencies) exists. GitHub Actions runs it on every branch push and pull request.
 
 ```bash
-make test          # full cold-start + log validation (can take up to 15 min)
+make test          # full cold-start + log validation (can take up to 15 min). Needs Docker
 make test-short    # skips the integration test
 ```
+
+`make test` fails when `docker` is not in `PATH`. To skip the integration test on purpose, for example on a machine without Docker, run `WATCHMAN_CACHE_SKIP_DOCKER=1 make test`. The test is then skipped and does not prove a cold start.
 
 It brings the stack up, waits for health, asserts that watchman reports PONG, and greps logs for both positive ("finished X download") and negative failure strings.
 
@@ -226,13 +341,19 @@ It brings the stack up, waits for health, asserts that watchman reports PONG, an
 
 | Target         | Description                              |
 |----------------|------------------------------------------|
+| `make help`    | List the targets                         |
+| `make pull`    | Pull the pinned watchman image           |
 | `make up`      | Build cache + start both services        |
 | `make down`    | Stop containers and keep the cache volume |
+| `make restart` | Restart the stack                        |
 | `make teardown`| Remove containers, cache volume, and local image |
 | `make logs`    | Tail both services                       |
 | `make logs-cache` / `logs-watchman` | Tail just one side                |
-| `make ping`    | Quick health check against watchman      |
-| `make test`    | Run the integration test                 |
+| `make ping`    | Quick health check against watchman (prints `PONG`) |
+| `make cache-health` | Hit the cache `/health` endpoint    |
+| `make cache-status` | Show the last 30 lines of the cache access log (HIT and MISS) |
+| `make test`    | Run the integration test (needs Docker)  |
+| `make test-short` | Run the unit tests and skip the integration test |
 | `make clean`   | Same delete as `make teardown`, plus local temp files |
 
 ## Troubleshooting
@@ -257,16 +378,27 @@ It brings the stack up, waits for health, asserts that watchman reports PONG, an
 
 ## Production Notes
 
-- Pull a published tag (`moov/watchman-cache:v1.0.2`, `ghcr.io/moov-io/watchman-cache:v1.0.2`, or `quay.io/moov/watchman-cache:v1.0.2`) or mount the nginx config read-only from your own repository.
+- Pull a published tag (`moov/watchman-cache:v1.0.3`) or mount the nginx config read-only from your own repository.
 - Set `DOWNLOAD_TIMEOUT=180s` on Watchman. The default of 60s is shorter than this cache's cold-origin read timeout.
 - Keep the `cache-storage` volume for the lifetime of the deployment. Stop with `make down`. `make teardown` deletes the volume.
 - Consider increasing `max_size` on the cache zone if you run many lists or very long TTLs.
 - The healthcheck on the cache (`/health`) is intentionally trivial and fast.
 - Watch the access log for `cache:MISS` rates after the initial population window.
 
+## Image tags
+
+Release notes for every tag are on the [GitHub releases page](https://github.com/moov-io/watchman-cache/releases).
+
+| Tag | Date | Change |
+|-----|------|--------|
+| `v1.0.3` | 2026-11-16 | Fetches FinCEN Special Measures from the new origin page. See [Upgrading from v1.0.2](#upgrading-from-v102-fincen-311-page). |
+| `v1.0.2` | 2026-10-26 | Updates Alpine `brotli-libs` to 1.2.1. |
+| `v1.0.1` | 2026-09-22 | Stores cached files in `/var/cache/nginx/cache` so nginx does not scan `lost+found` on the volume. |
+| `v1.0.0` | 2026-09-22 | First release. |
+
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).
 
 ## Contributing
 
