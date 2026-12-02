@@ -7,6 +7,9 @@ RUN apk add --no-cache curl 'brotli-libs>=1.2.1-r0'
 # Default nginx config (can be overridden via volume mount)
 COPY nginx.conf /etc/nginx/nginx.conf
 
+# DNS resolver list that nginx.conf includes. Mount your own file here to change it.
+COPY resolver.conf /etc/nginx/resolver.conf
+
 # Prepare cache + temp directories with correct permissions (nginx user in the alpine image).
 # A mounted volume hides these, so 40-prepare-cache-dirs.sh recreates them at start.
 RUN mkdir -p /var/cache/nginx/cache /var/cache/nginx/temp && \
