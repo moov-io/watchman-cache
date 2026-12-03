@@ -67,11 +67,11 @@ Do not start both services with one `docker compose up -d --build --wait`. Compo
 Tagged releases publish a multi-arch image (`linux/amd64`, `linux/arm64`) that already contains this nginx config, as `moov/watchman-cache` on Docker Hub:
 
 ```bash
-docker pull moov/watchman-cache:v1.0.3
-docker run --rm -p 3000:8080 -v watchman-cache-storage:/var/cache/nginx moov/watchman-cache:v1.0.3
+docker pull moov/watchman-cache:v1.1.0
+docker run --rm -p 3000:8080 -v watchman-cache-storage:/var/cache/nginx moov/watchman-cache:v1.1.0
 ```
 
-To pin the image by digest, use `moov/watchman-cache:v1.0.3@sha256:ce2d4e096974ebbd925821d34fdcba23ae6d123c9790326a61adf4d35c74186d`. This is the multi-arch digest of `v1.0.3`.
+To pin the image by digest, use `moov/watchman-cache:v1.1.0@sha256:a96c296490fdaafca851594fea3a8a87c9abd72797e9fa223616f98f660e2c89`. This is the multi-arch digest of `v1.0.3`.
 
 `make up` still builds `watchman-cache:local` from this repo. To run a published tag from Compose, set `image:` to that tag and remove the `build:` block. Mount a volume at `/var/cache/nginx` and keep it across deploys. The release workflow also pushes images to GHCR and Quay. Those two registries are not public yet, so pull from Docker Hub.
 
@@ -113,7 +113,7 @@ Point watchman at the cache using its normal environment variables:
 ```yaml
 services:
   watchman:
-    image: moov/watchman:v1.4.0
+    image: moov/watchman:v1.4.1
     environment:
       - INCLUDED_LISTS=us_ofac,us_non_sdn,us_csl,us_tel,us_fincen_311,eu_csl
 
@@ -378,7 +378,7 @@ It brings the stack up, waits for health, asserts that watchman reports PONG, an
 
 ## Production Notes
 
-- Pull a published tag (`moov/watchman-cache:v1.0.3`) or mount the nginx config read-only from your own repository.
+- Pull a published tag (`moov/watchman-cache:v1.1.0`) or mount the nginx config read-only from your own repository.
 - Set `DOWNLOAD_TIMEOUT=180s` on Watchman. The default of 60s is shorter than this cache's cold-origin read timeout.
 - Keep the `cache-storage` volume for the lifetime of the deployment. Stop with `make down`. `make teardown` deletes the volume.
 - Consider increasing `max_size` on the cache zone if you run many lists or very long TTLs.
