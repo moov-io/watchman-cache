@@ -113,7 +113,7 @@ Point watchman at the cache using its normal environment variables:
 ```yaml
 services:
   watchman:
-    image: moov/watchman:v1.4.1
+    image: moov/watchman:v1.5.0
     environment:
       - INCLUDED_LISTS=us_ofac,us_non_sdn,us_csl,us_tel,us_fincen_311,eu_csl
 
