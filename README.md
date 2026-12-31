@@ -71,7 +71,7 @@ docker pull moov/watchman-cache:v1.1.1
 docker run --rm -p 3000:8080 -v watchman-cache-storage:/var/cache/nginx moov/watchman-cache:v1.1.1
 ```
 
-To pin the image by digest, use `moov/watchman-cache:v1.1.1@sha256:81582a6e5874a38463debe59b125afe6e0c48b88840d355ca101c816cb84b510`. This is the multi-arch digest of `v1.0.3`.
+To pin the image by digest, use `moov/watchman-cache:v1.1.1@sha256:81582a6e5874a38463debe59b125afe6e0c48b88840d355ca101c816cb84b510`. This is the multi-arch digest of that tag.
 
 `make up` still builds `watchman-cache:local` from this repo. To run a published tag from Compose, set `image:` to that tag and remove the `build:` block. Mount a volume at `/var/cache/nginx` and keep it across deploys. The release workflow also pushes images to GHCR and Quay. Those two registries are not public yet, so pull from Docker Hub.
 
@@ -91,8 +91,10 @@ problem during initial download: ... loading FinCEN 311 records: parsing FinCEN 
 2. Check the cached file. The stub is 511 bytes. The real page is about 35 KB:
 
    ```bash
-   curl -s http://localhost:3000/fincen_311.html | wc -c
+   curl -s --compressed http://localhost:3000/fincen_311.html | wc -c
    ```
+
+   The cache keeps the gzip response from the origin. `--compressed` decompresses it, so `wc -c` counts the bytes of the page.
 
 3. If the size is 511, delete the cached stub and keep the rest of the cache:
 
@@ -256,29 +258,38 @@ To use your own DNS server, change `resolver.conf` and keep `ipv6=off`:
 resolver 10.0.0.2 valid=30s ipv6=off;
 ```
 
-Mount the file over the one in the image. In `docker-compose.yml`, uncomment the `resolver.conf` line under the `cache` volumes. With `docker run`, add `-v ./resolver.conf:/etc/nginx/resolver.conf:ro`. Then run `docker compose restart cache`.
+Mount the file over the one in the image:
+
+- With Compose, uncomment the `resolver.conf` line under the `cache` volumes in `docker-compose.yml`. Then run `docker compose up -d cache`. A new mount applies only when Compose makes the container again. `docker compose restart cache` does not add the mount.
+- With `docker run`, add `-v "$PWD/docker/nginx-cache/resolver.conf":/etc/nginx/resolver.conf:ro` and run the command from the root of this repository. Use an absolute path. Some Docker versions do not accept a relative path such as `./resolver.conf`, or read it as a volume name.
 
 ### Seed the cache from another machine
 
 1. On a machine with internet access, run `make up` and wait for `make ping` to print `PONG`. This fills the cache for the lists in `INCLUDED_LISTS`.
-2. Back up the cache volume. `docker volume ls` shows its name. It is `<project>_cache-storage`, for example `watchman-cache_cache-storage`:
+2. Back up the cache volume. `docker volume ls` shows its name. It is `<project>_cache-storage`, for example `watchman-cache_cache-storage`. The container writes the archive to its output, and the host shell writes it to a file. Thus the file is owned by your user and is not in the repository checkout:
 
    ```bash
-   docker run --rm -v watchman-cache_cache-storage:/data -v "$PWD":/backup alpine \
-     tar czf /backup/cache-storage.tgz -C /data .
+   mkdir -p "$HOME/watchman-cache-backup"
+   docker run --rm -v watchman-cache_cache-storage:/data alpine \
+     tar czf - -C /data . > "$HOME/watchman-cache-backup/cache-storage.tgz"
    ```
 
-3. Copy `cache-storage.tgz` to the restricted network and restore it into an empty volume:
+3. Copy `cache-storage.tgz` to the restricted network and restore it into an empty volume. The labels let Compose use the volume as the `cache-storage` volume of the `watchman-cache` project:
 
    ```bash
-   docker volume create watchman-cache_cache-storage
-   docker run --rm -v watchman-cache_cache-storage:/data -v "$PWD":/backup alpine \
-     tar xzf /backup/cache-storage.tgz -C /data
+   docker volume create \
+     --label com.docker.compose.project=watchman-cache \
+     --label com.docker.compose.volume=cache-storage \
+     watchman-cache_cache-storage
+   docker run --rm -i -v watchman-cache_cache-storage:/data alpine \
+     tar xzf - -C /data < "$HOME/watchman-cache-backup/cache-storage.tgz"
    ```
+
+   If you use a different Compose project name (`-p` or `COMPOSE_PROJECT_NAME`), replace `watchman-cache` in the volume name and in the project label.
 
 4. Start the stack with `make up`. The cache serves the restored files while they are fresh (48 hours), and as stale copies after that when it cannot reach the origins.
 
-Use the same backup steps to keep a copy of a good cache before an upgrade. Stop writes first with `docker compose stop cache` if you need a consistent copy. The restore must keep file ownership, so run it as root as shown. The image sets the owner of `cache/` and `temp/` again on start.
+Use the same backup steps to keep a copy of a good cache before an upgrade. Stop writes first with `docker compose stop cache` if you need a consistent copy. The restore must keep file ownership, so `tar` runs as root in the container as shown. The image sets the owner of `cache/` and `temp/` again on start.
 
 ### Watchman `INITIAL_DATA_DIRECTORY`
 
@@ -337,6 +348,15 @@ make test-short    # skips the integration test
 
 It brings the stack up, waits for health, asserts that watchman reports PONG, and greps logs for both positive ("finished X download") and negative failure strings.
 
+The integration test is isolated from the stack that `make up` starts. It reads `docker-compose.yml` and writes a test copy to a temporary directory. Each `docker compose` command of the test uses explicit `--project-name`, `--file` and `--project-directory` options. The test copy has these differences:
+
+- The Compose project is `watchman-cache-integration-test`, so the containers, the network and the cache volume have different names.
+- The containers have no fixed `container_name`.
+- Docker selects free host ports on `127.0.0.1`. Ports `3000`, `8084` and `9094` are not used, so the test can run while the default stack runs.
+- The cache image is `watchman-cache:integration-test`, not `watchman-cache:local`.
+
+The test removes only its own containers, network, volume and image tag. It does not stop or delete the `watchman-cache` project or the `watchman-cache_cache-storage` volume. Every test run is a cold start. A `docker-compose.override.yml` file does not apply to the test.
+
 ## Makefile Targets
 
 | Target         | Description                              |
@@ -351,10 +371,10 @@ It brings the stack up, waits for health, asserts that watchman reports PONG, an
 | `make logs-cache` / `logs-watchman` | Tail just one side                |
 | `make ping`    | Quick health check against watchman (prints `PONG`) |
 | `make cache-health` | Hit the cache `/health` endpoint    |
-| `make cache-status` | Show the last 30 lines of the cache access log (HIT and MISS) |
+| `make cache-status` | Show the last 30 lines of the cache log, from `docker compose logs` (HIT and MISS) |
 | `make test`    | Run the integration test (needs Docker)  |
 | `make test-short` | Run the unit tests and skip the integration test |
-| `make clean`   | Same delete as `make teardown`, plus local temp files |
+| `make clean`   | Same as `make teardown`                  |
 
 ## Troubleshooting
 
@@ -391,6 +411,8 @@ Release notes for every tag are on the [GitHub releases page](https://github.com
 
 | Tag | Date | Change |
 |-----|------|--------|
+| `v1.1.1` | 2026-12-10 | Updates Go dependencies. |
+| `v1.1.0` | 2026-12-02 | Uses the 48-hour cache time for files that the origin redirects. The cache key does not include the host. Watchman does not start when the EU CSL download fails, unless you set `IGNORED_DOWNLOAD_ERRORS=eu_csl`. See [EU CSL origin outage](#eu-csl-origin-outage-optional). |
 | `v1.0.3` | 2026-11-16 | Fetches FinCEN Special Measures from the new origin page. See [Upgrading from v1.0.2](#upgrading-from-v102-fincen-311-page). |
 | `v1.0.2` | 2026-10-26 | Updates Alpine `brotli-libs` to 1.2.1. |
 | `v1.0.1` | 2026-09-22 | Stores cached files in `/var/cache/nginx/cache` so nginx does not scan `lost+found` on the volume. |

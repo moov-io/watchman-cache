@@ -30,3 +30,6 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Cache volume backups (see README "Seed the cache from another machine")
+cache-storage.tgz
